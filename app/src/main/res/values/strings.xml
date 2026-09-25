@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">웹툰 리모트</string>
+    <string name="service_description">선택한 웹툰 앱에서만 스크롤 리모컨을 표시합니다. 화면의 스크롤 가능 요소를 확인하고 버튼을 누르는 동안 스크롤 또는 짧은 스와이프를 수행합니다. 화면 내용은 저장하거나 전송하지 않습니다.</string>
+</resources>

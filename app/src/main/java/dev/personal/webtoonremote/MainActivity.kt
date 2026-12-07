@@ -169,19 +169,19 @@ class MainActivity : Activity() {
         fun refreshControls() {
             controls.removeAllViews()
             val current = preferences.settings
-            addSlider(controls, "한 번 이동량", "%", "화면 높이 기준 · 홀드 반복은 최대 5%씩", 5, 40, current.distancePercent) {
+            addSlider(controls, "한 번 이동량", "%", "화면 높이 기준 · 홀드 반복은 최대 5%씩", RemoteSettings.DISTANCE_RANGE, current.distancePercent, keyStep = 1) {
                 preferences.updateSettings(preferences.settings.copy(distancePercent = it))
             }
-            addSlider(controls, "홀드 속도", "ms", "간격이 짧을수록 빠르게", 60, 1000, current.intervalMs) {
+            addSlider(controls, "홀드 속도", "ms", "간격이 짧을수록 빠르게", RemoteSettings.INTERVAL_RANGE, current.intervalMs, keyStep = 1) {
                 preferences.updateSettings(preferences.settings.copy(intervalMs = it))
             }
-            addSlider(controls, "투명도", "%", "0%는 불투명 · 높을수록 더 투명", 0, 70, current.transparencyPercent) {
+            addSlider(controls, "투명도", "%", "6%는 가장 선명 · 높을수록 더 투명", RemoteSettings.TRANSPARENCY_RANGE, current.transparencyPercent, keyStep = 1) {
                 preferences.updateSettings(preferences.settings.copy(transparencyPercent = it))
             }
-            addSlider(controls, "가로 위치", "%", "왼쪽 0% · 오른쪽 100%", 0, 100, current.horizontalPercent) {
+            addSlider(controls, "가로 위치", "%", "왼쪽 0% · 오른쪽 100%", 0..100, current.horizontalPercent) {
                 preferences.updateSettings(preferences.settings.copy(horizontalPercent = it))
             }
-            addSlider(controls, "세로 위치", "%", "위 0% · 중앙 50% · 아래 100%", 0, 100, current.verticalPercent) {
+            addSlider(controls, "세로 위치", "%", "위 0% · 중앙 50% · 아래 100%", 0..100, current.verticalPercent) {
                 preferences.updateSettings(preferences.settings.copy(verticalPercent = it))
             }
         }
@@ -195,14 +195,15 @@ class MainActivity : Activity() {
 
     private fun addSlider(
         parent: LinearLayout, title: String, unit: String, hint: String,
-        minimum: Int, maximum: Int, value: Int, onChange: (Int) -> Unit
+        range: IntRange, value: Int, keyStep: Int? = null, onChange: (Int) -> Unit
     ) {
         val status = label("$title  $value$unit", 16f, bold = true).apply { setPadding(0, dp(16), 0, 0) }
         parent.addView(status)
         parent.addView(label(hint, muted = true))
         parent.addView(SeekBar(this).apply {
-            max = maximum
-            min = minimum
+            max = range.last
+            min = range.first
+            keyStep?.let { keyProgressIncrement = it }
             progress = value
             minimumHeight = dp(48)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48))

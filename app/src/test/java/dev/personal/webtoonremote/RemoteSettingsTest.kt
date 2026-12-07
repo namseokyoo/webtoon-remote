@@ -6,95 +6,85 @@ import org.junit.Test
 
 class RemoteSettingsTest {
     @Test
-    fun anUnsetTransparencyUsesTheNewDefaultWithoutChangingSavedFields() {
-        val legacy = RemoteSettings(24, 500, 30, 60)
-        assertEquals(35, legacy.transparencyPercent)
-        assertEquals(0.65f, legacy.panelAlpha(), 0.0001f)
-        assertEquals(24, legacy.normalized().distancePercent)
-        assertEquals(500, legacy.normalized().intervalMs)
-        assertEquals(30, legacy.normalized().horizontalPercent)
-        assertEquals(60, legacy.normalized().verticalPercent)
+    fun anUnsetTransparencyUsesTheDefaultWithoutChangingSavedFields() {
+        val legacy = RemoteSettings(14, 75, 30, 60)
+        assertEquals(38, legacy.transparencyPercent)
+        assertEquals(0.62f, legacy.panelAlpha(), 0.0001f)
+        assertEquals(legacy, legacy.normalized())
     }
 
     @Test
-    fun transparencyClampsAndBothExtremesRemainVisible() {
-        assertEquals(0, RemoteSettings(transparencyPercent = -1).normalized().transparencyPercent)
+    fun transparencyClampsAndMapsLinearlyAcrossNewRange() {
+        assertEquals(6, RemoteSettings(transparencyPercent = -1).normalized().transparencyPercent)
         assertEquals(70, RemoteSettings(transparencyPercent = 100).normalized().transparencyPercent)
-        assertEquals(1f, RemoteSettings(transparencyPercent = -1).panelAlpha(), 0f)
-        assertEquals(0.3f, RemoteSettings(transparencyPercent = 100).panelAlpha(), 0.0001f)
-    }
-
-    @Test
-    fun everyTransparencyValueMapsLinearlyWithoutChangingOtherSettings() {
-        for (percent in 0..70) {
-            val settings = RemoteSettings(40, 120, 0, 100, percent).normalized()
-            assertEquals((100 - percent) / 100f, settings.panelAlpha(), 0.0001f)
-            assertEquals(RemoteSettings(40, 120, 0, 100, percent), settings)
+        assertEquals(0.94f, RemoteSettings(transparencyPercent = -1).panelAlpha(), 0.0001f)
+        for (percent in 6..70) {
+            val saved = RemoteSettings(20, 100, 0, 100, percent)
+            assertEquals(saved, saved.normalized())
+            assertEquals((100 - percent) / 100f, saved.panelAlpha(), 0.0001f)
         }
     }
 
     @Test
-    fun unsetSettingsUseMidpointDefaults() {
+    fun unsetSettingsUseExactMidpointDefaults() {
         val settings = RemoteSettings()
-        assertEquals(22, settings.distancePercent)
-        assertEquals(530, settings.intervalMs)
+        assertEquals(11, settings.distancePercent)
+        assertEquals(60, settings.intervalMs)
         assertEquals(50, settings.horizontalPercent)
         assertEquals(50, settings.verticalPercent)
-        assertEquals(35, settings.transparencyPercent)
+        assertEquals(38, settings.transparencyPercent)
         assertEquals(settings, settings.normalized())
+        assertEquals(2..20, RemoteSettings.DISTANCE_RANGE)
+        assertEquals(20..100, RemoteSettings.INTERVAL_RANGE)
+        assertEquals(6..70, RemoteSettings.TRANSPARENCY_RANGE)
+        for ((value, range) in listOf(
+            settings.distancePercent to RemoteSettings.DISTANCE_RANGE,
+            settings.intervalMs to RemoteSettings.INTERVAL_RANGE,
+            settings.transparencyPercent to RemoteSettings.TRANSPARENCY_RANGE,
+        )) assertEquals(value - range.first, range.last - value)
     }
 
     @Test
     fun outOfRangeValuesClampIndependently() {
-        assertEquals(RemoteSettings(5, 1000, 0, 100), RemoteSettings(-1, 2000, -3, 200).normalized())
-        assertEquals(RemoteSettings(40, 60, 100, 0), RemoteSettings(100, 0, 120, -10).normalized())
+        assertEquals(RemoteSettings(2, 100, 0, 100, 6), RemoteSettings(-1, 2000, -3, 200, -1).normalized())
+        assertEquals(RemoteSettings(20, 20, 100, 0, 70), RemoteSettings(100, 0, 120, -10, 100).normalized())
+        assertEquals(RemoteSettings(20, 100, 30, 60, 35), RemoteSettings(22, 530, 30, 60, 35).normalized())
     }
 
     @Test
     fun tapDistanceMapsToUsableHeightAndClampsInput() {
-        assertEquals(220f, RemoteSettings().distancePixels(1000, false), 0.001f)
-        assertEquals(50f, RemoteSettings(distancePercent = -10).distancePixels(1000, false), 0.001f)
-        assertEquals(400f, RemoteSettings(distancePercent = 90).distancePixels(1000, false), 0.001f)
+        assertEquals(110f, RemoteSettings().distancePixels(1000, false), 0.001f)
+        assertEquals(20f, RemoteSettings(distancePercent = -10).distancePixels(1000, false), 0.001f)
+        assertEquals(200f, RemoteSettings(distancePercent = 90).distancePixels(1000, false), 0.001f)
         assertEquals(0f, RemoteSettings().distancePixels(-1, false), 0f)
     }
 
     @Test
-    fun repeatingUsesMicroStepsEvenWhenTapDistanceIsLarge() {
-        assertEquals(50f, RemoteSettings(distancePercent = 40).distancePixels(1000, true), 0.001f)
-        assertEquals(25f, RemoteSettings(distancePercent = 5).distancePixels(500, true), 0.001f)
+    fun repeatingUsesMicroStepsAndPreservesDistancesBelowTheCap() {
+        assertEquals(50f, RemoteSettings(distancePercent = 20).distancePixels(1000, true), 0.001f)
+        assertEquals(20f, RemoteSettings(distancePercent = 2).distancePixels(1000, true), 0.001f)
     }
 
     @Test
     fun everyAllowedIntervalLeavesTimeAfterGesture() {
-        for (interval in 60..1000) {
-            val settings = RemoteSettings(intervalMs = interval).normalized()
-            assertEquals(interval, settings.intervalMs)
-            val duration = settings.gestureDurationMs()
-            assertTrue(duration in 40L..180L)
-            assertTrue(duration <= interval - 20L)
-            assertTrue(duration < settings.intervalMs)
-            assertEquals((interval - 20).coerceIn(40, 180).toLong(), duration)
-        }
-        assertEquals(180L, RemoteSettings(intervalMs = Int.MAX_VALUE).gestureDurationMs())
-    }
-
-    @Test
-    fun invalidOrBelowMinimumIntervalsNormalizeToSixtyWithFortyMsGestures() {
-        for (interval in listOf(Int.MIN_VALUE, -120, -1, 0, 1, 59, 60)) {
+        for (interval in 20..100) {
             val settings = RemoteSettings(intervalMs = interval)
-            assertEquals(60, settings.normalized().intervalMs)
-            assertEquals(40L, settings.gestureDurationMs())
+            assertEquals(interval, settings.normalized().intervalMs)
+            val duration = settings.gestureDurationMs()
+            assertTrue(duration in 12L..80L)
+            assertTrue(interval - duration in 8L..20L)
         }
+        assertEquals(12L, RemoteSettings(intervalMs = Int.MIN_VALUE).gestureDurationMs())
+        assertEquals(40L, RemoteSettings(intervalMs = 60).gestureDurationMs())
+        assertEquals(80L, RemoteSettings(intervalMs = Int.MAX_VALUE).gestureDurationMs())
     }
 
     @Test
-    fun existingAndNewlyAllowedSavedIntervalsRetainOtherSettings() {
-        for (interval in listOf(60, 61, 90, 119, 120, 380, 1000)) {
-            val saved = RemoteSettings(25, interval, 20, 80, 45)
+    fun preferredValuesAndArbitrarySupportedIntervalsKeepSavedPositions() {
+        for (interval in listOf(20, 21, 60, 61, 90, 99, 100)) {
+            val saved = RemoteSettings(11, interval, 20, 80, 38)
             assertEquals(saved, saved.normalized())
         }
-        assertEquals(530, RemoteSettings().normalized().intervalMs)
-        assertEquals(1000, RemoteSettings(intervalMs = 1001).normalized().intervalMs)
     }
 
     @Test

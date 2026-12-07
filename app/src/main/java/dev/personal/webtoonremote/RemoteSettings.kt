@@ -3,23 +3,30 @@ package dev.personal.webtoonremote
 import kotlin.math.roundToInt
 
 data class RemoteSettings(
-    val distancePercent: Int = 22,
-    val intervalMs: Int = 530,
+    val distancePercent: Int = 11,
+    val intervalMs: Int = 60,
     val horizontalPercent: Int = 50,
     val verticalPercent: Int = 50,
-    val transparencyPercent: Int = 35
+    val transparencyPercent: Int = 38
 ) {
+    companion object {
+        val DISTANCE_RANGE = 2..20
+        val INTERVAL_RANGE = 20..100
+        val TRANSPARENCY_RANGE = 6..70
+    }
+
     fun normalized(): RemoteSettings = copy(
-        distancePercent = distancePercent.coerceIn(5, 40),
-        intervalMs = intervalMs.coerceIn(60, 1000),
+        distancePercent = distancePercent.coerceIn(DISTANCE_RANGE),
+        intervalMs = intervalMs.coerceIn(INTERVAL_RANGE),
         horizontalPercent = horizontalPercent.coerceIn(0, 100),
         verticalPercent = verticalPercent.coerceIn(0, 100),
-        transparencyPercent = transparencyPercent.coerceIn(0, 70)
+        transparencyPercent = transparencyPercent.coerceIn(TRANSPARENCY_RANGE)
     )
 
     fun panelAlpha(): Float = (100 - normalized().transparencyPercent) / 100f
 
-    fun gestureDurationMs(): Long = (normalized().intervalMs - 20).coerceIn(40, 180).toLong()
+    // Leave time before the next repeat, even at the 20 ms minimum interval.
+    fun gestureDurationMs(): Long = (normalized().intervalMs - 20).coerceAtLeast(12).toLong()
 
     fun distancePixels(height: Int, repeated: Boolean): Float {
         val percent = if (repeated) normalized().distancePercent.coerceAtMost(5) else normalized().distancePercent

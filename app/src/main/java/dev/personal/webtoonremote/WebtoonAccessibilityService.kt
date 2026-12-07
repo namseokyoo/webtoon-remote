@@ -9,9 +9,12 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -22,7 +25,12 @@ import android.widget.LinearLayout
 import android.widget.Toast
 
 class WebtoonAccessibilityService : AccessibilityService(), SharedPreferences.OnSharedPreferenceChangeListener {
-    companion object { @Volatile var isConnected = false; private set }
+    companion object {
+        private const val TAG = "WebtoonRemote"
+        private const val MONITOR_DELAY_MS = 350L
+        private const val TRANSITION_RECHECKS = 4
+        @Volatile var isConnected = false; private set
+    }
 
     private val handler = Handler(Looper.getMainLooper())
     private val hold = HoldState()
@@ -30,6 +38,8 @@ class WebtoonAccessibilityService : AccessibilityService(), SharedPreferences.On
     private lateinit var windowManager: WindowManager
     private var panel: LinearLayout? = null
     private var panelParams: WindowManager.LayoutParams? = null
+    private var panelRemovalPending = false
+    private var transitionRechecks = 0
     private var repeated = false
     private var foreground: String? = null
     private var generation = 0
@@ -39,7 +49,7 @@ class WebtoonAccessibilityService : AccessibilityService(), SharedPreferences.On
         override fun run() {
             val direction = hold.direction ?: return
             refresh()
-            if (!hold.active || panel == null) return
+            if (!hold.active || panel == null || panelRemovalPending) return
             scroll(direction, repeated)
             repeated = true
             if (hold.active) {
@@ -50,9 +60,28 @@ class WebtoonAccessibilityService : AccessibilityService(), SharedPreferences.On
     }
     private val monitor = object : Runnable {
         override fun run() {
-            refresh()
-            if (panel != null) handler.postDelayed(this, 350)
+            if (transitionRechecks > 0) transitionRechecks--
+            try {
+                if (panelRemovalPending) hidePanel() else refresh()
+            } finally {
+                scheduleMonitor()
+            }
         }
+    }
+
+    private fun scheduleMonitor() {
+        handler.removeCallbacks(monitor)
+        if (isConnected && (panel != null || transitionRechecks > 0)) {
+            handler.postDelayed(monitor, MONITOR_DELAY_MS)
+        }
+    }
+
+    private fun refreshAfterTransition() {
+        // A window-change event can arrive before the new focused root is queryable.
+        // Keep the panel hidden while uncertain, but retry briefly even with no panel.
+        transitionRechecks = TRANSITION_RECHECKS
+        refresh()
+        scheduleMonitor()
     }
 
     override fun onServiceConnected() {
@@ -60,33 +89,57 @@ class WebtoonAccessibilityService : AccessibilityService(), SharedPreferences.On
         windowManager = getSystemService(WindowManager::class.java)
         getSharedPreferences("remote", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(this)
         isConnected = true
-        refresh()
+        refreshAfterTransition()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (isConnected) refresh()
+        if (isConnected) refreshAfterTransition()
     }
 
     private fun currentPackage(): String? {
-        // Our non-focusable overlay must never become the foreground app.
+        // An active root can still refer to the last-touched reader while focus moves.
+        // Our non-focusable overlay is not a confirmed application window.
         val focused = windows.firstOrNull { it.isFocused && it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
-        if (focused != null) {
-            if (focused.type != AccessibilityWindowInfo.TYPE_APPLICATION) return null
-            val root = focused.root ?: return null
-            return try { root.packageName?.toString() } finally { root.recycle() }
-        }
-        val root = rootInActiveWindow ?: return null
+            ?: return null
+        if (focused.type != AccessibilityWindowInfo.TYPE_APPLICATION) return null
+        val root = focused.root ?: return null
         return try { root.packageName?.toString() } finally { root.recycle() }
     }
 
     private fun refresh() {
-        val next = currentPackage()
+        if (!isConnected) return
+        if (panelRemovalPending) {
+            hidePanel()
+            return
+        }
+        val next = TargetPolicy.visiblePackage(
+            enabled = {
+                val enabled = preferences.enabled
+                if (!enabled) transitionRechecks = 0
+                enabled
+            },
+            screenAvailable = {
+                getSystemService(PowerManager::class.java).isInteractive &&
+                    !getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
+            },
+            overlayAllowed = { Settings.canDrawOverlays(this) },
+            foregroundPackage = { currentPackage()?.takeUnless { it == packageName } },
+            selected = { preferences.packages },
+        )
+        if (next == null) {
+            foreground = null
+            hidePanel()
+            return
+        }
         if (next != foreground) stopHold()
         foreground = next
-        val unlocked = !getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
-        if (unlocked && TargetPolicy.shouldShow(next, preferences.packages, preferences.enabled, Settings.canDrawOverlays(this))) {
+        try {
             showPanel()
-        } else hidePanel()
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Panel refresh failed; hiding controls", e)
+            foreground = null
+            hidePanel()
+        }
     }
 
     private fun showPanel() {
@@ -113,17 +166,17 @@ class WebtoonAccessibilityService : AccessibilityService(), SharedPreferences.On
             }
         }
         applyPanelPosition(params)
+        // Own the reference before asking WindowManager so a partial add is removable.
+        panel = layout
+        panelParams = params
         try {
             windowManager.addView(layout, params)
-            panel = layout
-            panelParams = params
-            handler.removeCallbacks(monitor)
-            handler.postDelayed(monitor, 350)
+            scheduleMonitor()
         } catch (_: SecurityException) {
-            stopHold()
+            hidePanel()
             notifyFailure("다른 앱 위에 표시 권한을 확인해 주세요.")
         } catch (_: WindowManager.BadTokenException) {
-            stopHold()
+            hidePanel()
             notifyFailure("리모컨을 표시할 수 없습니다. 접근성 서비스를 다시 켜 주세요.")
         }
     }
@@ -190,14 +243,14 @@ class WebtoonAccessibilityService : AccessibilityService(), SharedPreferences.On
             setPadding(0, 0, 0, 0)
             setOnClickListener {
                 refresh()
-                if (panel != null) scroll(direction, false)
+                if (panel != null && !panelRemovalPending) scroll(direction, false)
             }
             setOnTouchListener { view, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         stopHold()
                         refresh()
-                        if (panel != null && hold.press(direction)) {
+                        if (panel != null && !panelRemovalPending && hold.press(direction)) {
                             view.isPressed = true
                             repeat.run()
                         }
@@ -289,21 +342,44 @@ class WebtoonAccessibilityService : AccessibilityService(), SharedPreferences.On
     private fun hidePanel() {
         stopHold()
         handler.removeCallbacks(monitor)
-        panel?.let { if (it.isAttachedToWindow) windowManager.removeViewImmediate(it) }
-        panel = null
-        panelParams = null
+        val view = panel ?: return
+        panelRemovalPending = true
+        // Attachment can lag WindowManager registration; never gate removal on it.
+        val removed = OverlayRemoval.remove(
+            immediately = { windowManager.removeViewImmediate(view) },
+            suppress = { view.visibility = View.INVISIBLE },
+            deferred = { windowManager.removeView(view) },
+        )
+        if (removed) {
+            panel = null
+            panelParams = null
+            panelRemovalPending = false
+        } else {
+            // Retain the exact view so the monitor can retry; never add a second panel.
+            scheduleMonitor()
+        }
     }
 
     override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
+        if (!isConnected) return
         stopHold()
-        if (isConnected) refresh()
+        // refresh checks enabled before reading focus, the keyguard, or window geometry.
+        refreshAfterTransition()
     }
-    override fun onConfigurationChanged(newConfig: Configuration) { super.onConfigurationChanged(newConfig); hidePanel(); if (isConnected) refresh() }
-    override fun onInterrupt() { hidePanel() }
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        hidePanel()
+        if (isConnected) refreshAfterTransition()
+    }
+    override fun onInterrupt() {
+        transitionRechecks = 0
+        hidePanel()
+    }
     override fun onUnbind(intent: Intent?): Boolean { cleanup(); return super.onUnbind(intent) }
     override fun onDestroy() { cleanup(); super.onDestroy() }
     private fun cleanup() {
         isConnected = false
+        transitionRechecks = 0
         hidePanel()
         handler.removeCallbacksAndMessages(null)
         generation++

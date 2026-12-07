@@ -86,5 +86,79 @@ class RemoteLogicTest {
         assertFalse(TargetPolicy.shouldShow("reader.example", emptySet(), true, true))
     }
 
+    @Test
+    fun disabledRemoteHidesBeforeQueryingAndroid() {
+        assertNull(TargetPolicy.visiblePackage(
+            enabled = { false },
+            screenAvailable = { throw AssertionError("Queried screen while disabled") },
+            overlayAllowed = { throw AssertionError("Queried permission while disabled") },
+            foregroundPackage = { throw AssertionError("Queried focus while disabled") },
+            selected = { throw AssertionError("Read targets while disabled") },
+        ))
+    }
+
+    @Test
+    fun livePolicyOnlyReturnsConfirmedTargetWhenScreenIsAvailable() {
+        fun resolve(app: String?, screen: Boolean = true, allowed: Boolean = true) =
+            TargetPolicy.visiblePackage({ true }, { screen }, { allowed }, { app }, { targets })
+
+        assertEquals("reader.example", resolve("reader.example"))
+        assertNull(resolve("launcher.example"))
+        assertNull(resolve("settings.example"))
+        assertNull(resolve(null))
+        assertNull(resolve("reader.example", screen = false))
+        assertNull(resolve("reader.example", allowed = false))
+    }
+
+    @Test
+    fun failedAndroidQueryHidesInsteadOfRetainingPreviousPackage() {
+        val result = TargetPolicy.visiblePackage(
+            { true }, { true }, { true },
+            { throw IllegalStateException("Window inspection failed") }, { targets },
+        )
+        assertNull(result)
+    }
+
+    @Test
+    fun registeredViewRemovalDoesNotDependOnAttachmentState() {
+        var calls = 0
+        assertTrue(OverlayRemoval.remove(
+            immediately = { calls++ },
+            suppress = { throw AssertionError("Should not suppress on success") },
+            deferred = { throw AssertionError("Should not defer on success") },
+        ))
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun alreadyUnregisteredIsIdempotent() {
+        assertTrue(OverlayRemoval.remove(
+            immediately = { throw IllegalArgumentException("View not attached to window manager") },
+            suppress = { throw AssertionError("Already unregistered") },
+            deferred = { throw AssertionError("Already unregistered") },
+        ))
+    }
+
+    @Test
+    fun unexpectedRemovalFailureHidesViewAndCanBeRetried() {
+        val actions = mutableListOf<String>()
+        fun remove(immediateFails: Boolean, deferredFails: Boolean) = OverlayRemoval.remove(
+            immediately = {
+                actions.add("immediate")
+                if (immediateFails) throw IllegalStateException("Immediate removal failed")
+            },
+            suppress = { actions.add("invisible") },
+            deferred = {
+                actions.add("deferred")
+                if (deferredFails) throw IllegalStateException("Deferred removal failed")
+            },
+        )
+        assertFalse(remove(immediateFails = true, deferredFails = true))
+        assertEquals(listOf("immediate", "invisible", "deferred"), actions)
+        actions.clear()
+        assertTrue(remove(immediateFails = true, deferredFails = false))
+        assertEquals(listOf("immediate", "invisible", "deferred"), actions)
+    }
+
     private val targets = setOf("reader.example")
 }

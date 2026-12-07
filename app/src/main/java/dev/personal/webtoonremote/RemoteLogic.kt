@@ -1,5 +1,7 @@
 package dev.personal.webtoonremote
 
+import kotlin.math.roundToInt
+
 enum class Direction {
     UP,
     DOWN,
@@ -66,5 +68,46 @@ object OverlayRemoval {
         true
     } catch (_: RuntimeException) {
         false
+    }
+}
+
+data class DragPoint(val x: Int, val y: Int)
+
+/** Tracks only touches that started on the panel background. */
+class PanelDragGesture(touchSlop: Int) {
+    private data class Anchor(val fingerX: Float, val fingerY: Float, val panel: DragPoint)
+    private val slopSquared = touchSlop.toFloat() * touchSlop
+    private var anchor: Anchor? = null
+    var active: Boolean = false
+        private set
+
+    fun begin(fingerX: Float, fingerY: Float, panelX: Int, panelY: Int) {
+        anchor = Anchor(fingerX, fingerY, DragPoint(panelX, panelY))
+        active = false
+    }
+
+    fun activate(): Boolean {
+        if (anchor == null || active) return false
+        active = true
+        return true
+    }
+
+    fun move(fingerX: Float, fingerY: Float): DragPoint? {
+        val start = anchor ?: return null
+        val dx = fingerX - start.fingerX
+        val dy = fingerY - start.fingerY
+        if (!active) {
+            if (dx * dx + dy * dy > slopSquared) finish()
+            return null
+        }
+        return DragPoint(start.panel.x + dx.roundToInt(), start.panel.y + dy.roundToInt())
+    }
+
+    /** Returns the original position for an activated drag, never for a short touch. */
+    fun finish(): DragPoint? {
+        val origin = if (active) anchor?.panel else null
+        anchor = null
+        active = false
+        return origin
     }
 }

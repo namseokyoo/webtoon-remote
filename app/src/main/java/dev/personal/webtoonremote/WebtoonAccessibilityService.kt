@@ -2,11 +2,13 @@ package dev.personal.webtoonremote
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.graphics.Path
 import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -15,12 +17,14 @@ import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Toast
 
@@ -28,12 +32,18 @@ class WebtoonAccessibilityService : AccessibilityService(), SharedPreferences.On
     companion object {
         private const val TAG = "WebtoonRemote"
         private const val MONITOR_DELAY_MS = 350L
+        private const val PANEL_DRAG_DELAY_MS = 350L
         private const val TRANSITION_RECHECKS = 4
         @Volatile var isConnected = false; private set
     }
 
     private val handler = Handler(Looper.getMainLooper())
     private val hold = HoldState()
+    private val panelDrag by lazy { PanelDragGesture(ViewConfiguration.get(this).scaledTouchSlop) }
+    private val armPanelDrag = Runnable {
+        refresh()
+        if (panel != null && !panelRemovalPending && panelDrag.activate()) stopHold()
+    }
     private lateinit var preferences: TargetPreferences
     private lateinit var windowManager: WindowManager
     private var panel: LinearLayout? = null
@@ -49,7 +59,7 @@ class WebtoonAccessibilityService : AccessibilityService(), SharedPreferences.On
         override fun run() {
             val direction = hold.direction ?: return
             refresh()
-            if (!hold.active || panel == null || panelRemovalPending) return
+            if (!hold.active || panel == null || panelRemovalPending || panelDrag.active) return
             scroll(direction, repeated)
             repeated = true
             if (hold.active) {
@@ -131,7 +141,10 @@ class WebtoonAccessibilityService : AccessibilityService(), SharedPreferences.On
             hidePanel()
             return
         }
-        if (next != foreground) stopHold()
+        if (next != foreground) {
+            endPanelDrag(save = false, restore = false)
+            stopHold()
+        }
         foreground = next
         try {
             showPanel()
@@ -144,14 +157,19 @@ class WebtoonAccessibilityService : AccessibilityService(), SharedPreferences.On
 
     private fun showPanel() {
         if (safeBounds().isEmpty) { hidePanel(); return }
-        if (panel != null) { updatePanelPosition(); return }
-        val layout = LinearLayout(this).apply {
+        if (panel != null) {
+            if (!panelDrag.active) updatePanelPosition()
+            return
+        }
+        val layout = PanelTouchLayout(this).apply {
+            onBackgroundTouch = ::handlePanelTouch
             orientation = LinearLayout.VERTICAL
             setPadding(dp(4), dp(4), dp(4), dp(4))
             setBackgroundColor(0xFF243345.toInt())
             alpha = preferences.settings.panelAlpha()
             elevation = dp(8).toFloat()
         }
+        addDragGrip(layout)
         addButton(layout, "▲", "위로 스크롤. 길게 누르면 반복", Direction.UP)
         addButton(layout, "▼", "아래로 스크롤. 길게 누르면 반복", Direction.DOWN)
         val params = WindowManager.LayoutParams(
@@ -211,15 +229,97 @@ class WebtoonAccessibilityService : AccessibilityService(), SharedPreferences.On
         return safe
     }
 
-    private fun applyPanelPosition(params: WindowManager.LayoutParams) {
-        val bounds = safeBounds()
-        val settings = preferences.settings
-        val position = PanelGeometry.place(bounds.left, bounds.top, bounds.right, bounds.bottom,
-            dp(64), dp(120), settings.horizontalPercent, settings.verticalPercent, dp(12))
+    private fun panelArea(bounds: Rect): PanelArea = PanelGeometry.area(
+        bounds.left, bounds.top, bounds.right, bounds.bottom, dp(64), dp(120), dp(12),
+    )
+
+    private fun setPanelPosition(params: WindowManager.LayoutParams, position: PanelPlacement) {
         params.x = position.x
         params.y = position.y
         params.width = position.width.coerceAtLeast(1)
         params.height = position.height.coerceAtLeast(1)
+    }
+
+    private fun applyPanelPosition(params: WindowManager.LayoutParams) {
+        val settings = preferences.settings
+        setPanelPosition(params, panelArea(safeBounds()).place(settings.horizontalPercent, settings.verticalPercent))
+    }
+
+    private fun addDragGrip(layout: LinearLayout) {
+        // An actual background target separate from both scrolling buttons.
+        val grip = FrameLayout(this).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+        val line = View(this).apply {
+            background = GradientDrawable().apply {
+                setColor(0xFFC8D3DF.toInt())
+                cornerRadius = dp(2).toFloat()
+            }
+        }
+        grip.addView(line, FrameLayout.LayoutParams(dp(20), dp(3), Gravity.CENTER))
+        layout.addView(grip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(16)))
+    }
+
+    private fun handlePanelTouch(view: LinearLayout, event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                endPanelDrag(save = false, restore = false)
+                stopHold()
+                refresh()
+                val params = panelParams
+                if (panel !== view || params == null || panelRemovalPending) return false
+                panelDrag.begin(event.rawX, event.rawY, params.x, params.y)
+                handler.postDelayed(armPanelDrag, PANEL_DRAG_DELAY_MS)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (panel === view && !panelRemovalPending) {
+                    panelDrag.move(event.rawX, event.rawY)?.let { moveDraggedPanel(view, it) }
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                if (panel === view && !panelRemovalPending) {
+                    panelDrag.move(event.rawX, event.rawY)?.let { moveDraggedPanel(view, it) }
+                    endPanelDrag(save = true, restore = true)
+                }
+            }
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_OUTSIDE,
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> endPanelDrag(save = false, restore = true)
+        }
+        return true
+    }
+
+    private fun moveDraggedPanel(view: LinearLayout, point: DragPoint) {
+        val params = panelParams ?: return
+        try {
+            val bounds = safeBounds()
+            if (bounds.isEmpty) { hidePanel(); return }
+            val placement = panelArea(bounds).clamp(point.x, point.y)
+            if (params.x == placement.x && params.y == placement.y &&
+                params.width == placement.width && params.height == placement.height) return
+            setPanelPosition(params, placement)
+            windowManager.updateViewLayout(view, params)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Panel drag failed; hiding controls", e)
+            hidePanel()
+        }
+    }
+
+    private fun endPanelDrag(save: Boolean, restore: Boolean) {
+        handler.removeCallbacks(armPanelDrag)
+        val origin = panelDrag.finish() ?: return
+        val params = panelParams ?: return
+        if (save && !panelRemovalPending && (origin.x != params.x || origin.y != params.y)) {
+            try {
+                val bounds = safeBounds()
+                if (bounds.isEmpty) { hidePanel(); return }
+                val settings = preferences.settings
+                val fallback = PanelPercentages(settings.horizontalPercent, settings.verticalPercent)
+                preferences.updatePosition(panelArea(bounds).percentages(params.x, params.y, fallback))
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "Panel drag could not save its position", e)
+                hidePanel()
+                return
+            }
+        }
+        if (restore && isConnected) refresh()
     }
 
     private fun updatePanelPosition() {
@@ -243,14 +343,14 @@ class WebtoonAccessibilityService : AccessibilityService(), SharedPreferences.On
             setPadding(0, 0, 0, 0)
             setOnClickListener {
                 refresh()
-                if (panel != null && !panelRemovalPending) scroll(direction, false)
+                if (panel != null && !panelRemovalPending && !panelDrag.active) scroll(direction, false)
             }
             setOnTouchListener { view, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         stopHold()
                         refresh()
-                        if (panel != null && !panelRemovalPending && hold.press(direction)) {
+                        if (panel != null && !panelRemovalPending && !panelDrag.active && hold.press(direction)) {
                             view.isPressed = true
                             repeat.run()
                         }
@@ -340,6 +440,7 @@ class WebtoonAccessibilityService : AccessibilityService(), SharedPreferences.On
     }
 
     private fun hidePanel() {
+        endPanelDrag(save = false, restore = false)
         stopHold()
         handler.removeCallbacks(monitor)
         val view = panel ?: return
@@ -390,4 +491,17 @@ class WebtoonAccessibilityService : AccessibilityService(), SharedPreferences.On
         if (now - lastFailureNotice > 4000) { Toast.makeText(this, message, Toast.LENGTH_LONG).show(); lastFailureNotice = now }
     }
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+}
+
+/** Receives touches that no scrolling button consumed. */
+private class PanelTouchLayout(context: Context) : LinearLayout(context) {
+    var onBackgroundTouch: ((LinearLayout, MotionEvent) -> Boolean)? = null
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val handled = onBackgroundTouch?.invoke(this, event) ?: return super.onTouchEvent(event)
+        if (handled && event.actionMasked == MotionEvent.ACTION_UP) performClick()
+        return handled
+    }
+
+    override fun performClick(): Boolean = super.performClick()
 }

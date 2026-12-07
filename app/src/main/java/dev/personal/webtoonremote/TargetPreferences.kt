@@ -37,6 +37,13 @@ class TargetPreferences(context: Context) {
             .apply()
     }
 
+    fun updatePosition(position: PanelPercentages) {
+        preferences.edit()
+            .putInt("horizontalPercent", position.horizontal.coerceIn(0, 100))
+            .putInt("verticalPercent", position.vertical.coerceIn(0, 100))
+            .apply()
+    }
+
     fun resetSettings() {
         updateSettings(RemoteSettings())
     }

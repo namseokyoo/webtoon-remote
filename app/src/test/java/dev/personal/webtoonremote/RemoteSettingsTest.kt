@@ -6,10 +6,10 @@ import org.junit.Test
 
 class RemoteSettingsTest {
     @Test
-    fun transparencyDefaultsForExistingSettingsAndMapsToAlpha() {
+    fun anUnsetTransparencyUsesTheNewDefaultWithoutChangingSavedFields() {
         val legacy = RemoteSettings(24, 500, 30, 60)
-        assertEquals(12, legacy.transparencyPercent)
-        assertEquals(0.88f, legacy.panelAlpha(), 0.0001f)
+        assertEquals(35, legacy.transparencyPercent)
+        assertEquals(0.65f, legacy.panelAlpha(), 0.0001f)
         assertEquals(24, legacy.normalized().distancePercent)
         assertEquals(500, legacy.normalized().intervalMs)
         assertEquals(30, legacy.normalized().horizontalPercent)
@@ -34,12 +34,13 @@ class RemoteSettingsTest {
     }
 
     @Test
-    fun defaultsPreserveLegacyTapIntervalAndRightCenterPosition() {
+    fun unsetSettingsUseMidpointDefaults() {
         val settings = RemoteSettings()
-        assertEquals(18, settings.distancePercent)
-        assertEquals(380, settings.intervalMs)
-        assertEquals(100, settings.horizontalPercent)
+        assertEquals(22, settings.distancePercent)
+        assertEquals(530, settings.intervalMs)
+        assertEquals(50, settings.horizontalPercent)
         assertEquals(50, settings.verticalPercent)
+        assertEquals(35, settings.transparencyPercent)
         assertEquals(settings, settings.normalized())
     }
 
@@ -51,7 +52,7 @@ class RemoteSettingsTest {
 
     @Test
     fun tapDistanceMapsToUsableHeightAndClampsInput() {
-        assertEquals(180f, RemoteSettings().distancePixels(1000, false), 0.001f)
+        assertEquals(220f, RemoteSettings().distancePixels(1000, false), 0.001f)
         assertEquals(50f, RemoteSettings(distancePercent = -10).distancePixels(1000, false), 0.001f)
         assertEquals(400f, RemoteSettings(distancePercent = 90).distancePixels(1000, false), 0.001f)
         assertEquals(0f, RemoteSettings().distancePixels(-1, false), 0f)
@@ -92,13 +93,14 @@ class RemoteSettingsTest {
             val saved = RemoteSettings(25, interval, 20, 80, 45)
             assertEquals(saved, saved.normalized())
         }
-        assertEquals(380, RemoteSettings().normalized().intervalMs)
+        assertEquals(530, RemoteSettings().normalized().intervalMs)
         assertEquals(1000, RemoteSettings(intervalMs = 1001).normalized().intervalMs)
     }
 
     @Test
-    fun defaultPositionIsRightInsetAndVerticallyCentered() {
-        assertEquals(PanelPlacement(924, 940, 64, 120), place(100, 50))
+    fun defaultPositionIsCenteredOnBothAxes() {
+        val settings = RemoteSettings()
+        assertEquals(PanelPlacement(468, 940, 64, 120), place(settings.horizontalPercent, settings.verticalPercent))
     }
 
     @Test
@@ -133,6 +135,35 @@ class RemoteSettingsTest {
             PanelPlacement(10, 20, 0, 0),
             PanelGeometry.place(10, 20, 10, 20, 64, 120, 100, 100, 12)
         )
+    }
+
+    @Test
+    fun realDisplayPositionsRoundTripUsingTheSameSafeArea() {
+        val area = PanelGeometry.area(30, 80, 1010, 1910, 64, 120, 12)
+        for (horizontal in 0..100) for (vertical in 0..100) {
+            val bounds = area.place(horizontal, vertical)
+            assertEquals(PanelPercentages(horizontal, vertical),
+                area.percentages(bounds.x, bounds.y, PanelPercentages(50, 50)))
+        }
+    }
+
+    @Test
+    fun draggedCoordinatesAreClampedWithTheSameSizeAndMargin() {
+        val area = PanelGeometry.area(100, 200, 800, 1000, 64, 120, 12)
+        assertEquals(area.place(0, 100), area.clamp(-1000, 2000))
+        assertEquals(area.place(100, 0), area.clamp(4000, -3000))
+        assertEquals(PanelPercentages(100, 0), area.percentages(4000, -3000, PanelPercentages(50, 50)))
+    }
+
+    @Test
+    fun percentagesPreserveAnAxisWithNoRoomAndSmallRangesRoundToTheSamePixel() {
+        val narrow = PanelGeometry.area(10, 30, 74, 170, 64, 120, 3)
+        for (percent in 0..100) {
+            val position = narrow.place(61, percent)
+            val recovered = narrow.percentages(position.x, position.y, PanelPercentages(61, 50))
+            assertEquals(61, recovered.horizontal)
+            assertEquals(position, narrow.place(recovered.horizontal, recovered.vertical))
+        }
     }
 
     private fun place(horizontal: Int, vertical: Int): PanelPlacement =

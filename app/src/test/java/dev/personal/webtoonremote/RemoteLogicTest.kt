@@ -160,5 +160,40 @@ class RemoteLogicTest {
         assertEquals(listOf("immediate", "invisible", "deferred"), actions)
     }
 
+    @Test
+    fun backgroundMotionDoesNotMoveThePanelUntilTheTimerArms() {
+        val drag = PanelDragGesture(8)
+        drag.begin(200f, 300f, 100, 150)
+        assertNull(drag.move(204f, 302f))
+        assertTrue(drag.activate())
+        assertEquals(DragPoint(245, 115), drag.move(345f, 265f))
+        assertEquals(DragPoint(100, 150), drag.finish())
+        assertFalse(drag.active)
+        assertNull(drag.finish())
+    }
+
+    @Test
+    fun aFastSwipeCancelsThePendingLongPress() {
+        val drag = PanelDragGesture(8)
+        drag.begin(50f, 50f, 10, 20)
+        assertNull(drag.move(57f, 57f))
+        assertFalse(drag.activate())
+        assertNull(drag.move(70f, 70f))
+        assertNull(drag.finish())
+    }
+
+    @Test
+    fun tapOrCancellationNeverLeavesAStaleDrag() {
+        val drag = PanelDragGesture(8)
+        drag.begin(50f, 50f, 10, 20)
+        assertNull(drag.finish())
+        assertFalse(drag.activate())
+        drag.begin(80f, 80f, 25, 30)
+        assertTrue(drag.activate())
+        assertFalse(drag.activate())
+        assertEquals(DragPoint(25, 30), drag.finish())
+        assertNull(drag.move(100f, 100f))
+    }
+
     private val targets = setOf("reader.example")
 }
